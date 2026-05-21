@@ -290,6 +290,7 @@ drop policy if exists "Users can join room if capacity" on public.users;
 drop policy if exists "Users can remove themselves" on public.users;
 drop policy if exists "Messages readable within room" on public.clipboard_messages;
 drop policy if exists "Members can send messages in their room" on public.clipboard_messages;
+drop policy if exists "Members can delete messages in their room" on public.clipboard_messages;
 
 -- Rooms: users can read rooms they are a member of
 create policy "Rooms are readable by members only"
@@ -355,6 +356,19 @@ create policy "Members can send messages in their room"
       from public.users u
       where u.id = auth.uid()
         and u.room_id = clipboard_messages.room_id
+    )
+  );
+
+-- Clipboard: members can delete any snippet in their room
+create policy "Members can delete messages in their room"
+  on public.clipboard_messages
+  for delete
+  using (
+    exists (
+      select 1
+      from public.users u
+      where u.room_id = clipboard_messages.room_id
+        and u.id = auth.uid()
     )
   );
 

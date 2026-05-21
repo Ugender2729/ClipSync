@@ -3,12 +3,17 @@ import { supabase } from "../supabase/client";
 import toast from "react-hot-toast";
 import { format } from "date-fns";
 import { ClipboardPermissionBanner } from "./ClipboardPermissionBanner";
+import { useInvisibleClipboard } from "../hooks/useInvisibleClipboard";
 import {
   getClipboardSyncEnabled,
   readClipboard,
   setClipboardSyncEnabled,
   writeClipboard,
 } from "../utils/clipboard";
+import {
+  deleteAllClipboardMessages,
+  deleteClipboardMessage,
+} from "../utils/deleteClipboardMessage";
 import { shareClipboardMessage } from "../utils/shareClipboardMessage";
 
 type ClipboardMessage = {
@@ -28,39 +33,65 @@ type Props = {
 };
 
 const CLIPBOARD_POLL_MS = 1200;
+const RECEIVE_POLL_MS = 800;
 
 export function ClipboardBoard({ roomId, currentUserId }: Props) {
   const [messages, setMessages] = useState<ClipboardMessage[]>([]);
   const [content, setContent] = useState("");
   const [sending, setSending] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [clearingAll, setClearingAll] = useState(false);
   const [syncEnabled, setSyncEnabled] = useState(() => getClipboardSyncEnabled());
   const syncRef = useRef(syncEnabled);
+  const currentUserIdRef = useRef(currentUserId);
   const lastCopiedIdRef = useRef<string | null>(null);
   const lastSharedTextRef = useRef<string>("");
   const lastReceivedTextRef = useRef<string>("");
   const sendingRef = useRef(false);
+  const messagesRef = useRef<ClipboardMessage[]>([]);
+
+  const { copyInvisible } = useInvisibleClipboard(syncEnabled);
 
   useEffect(() => {
     syncRef.current = syncEnabled;
   }, [syncEnabled]);
 
-  const copyToSystemClipboard = useCallback(
-    async (text: string, messageId?: string, quiet = false) => {
-      const ok = await writeClipboard(text);
-      if (!ok) {
-        if (!quiet) {
-          toast.error(
-            "Browser blocked clipboard access. Click “Enable clipboard sync” above.",
-          );
-        }
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const applyInvisibleCopy = useCallback(
+    async (text: string, messageId: string) => {
+      if (!syncRef.current) return false;
+      const uid = currentUserIdRef.current;
+      if (uid && messagesRef.current.some((m) => m.id === messageId && m.user_id === uid)) {
         return false;
       }
-      if (messageId) lastCopiedIdRef.current = messageId;
-      lastReceivedTextRef.current = text;
-      if (!quiet) toast.success("Copied to clipboard.");
-      return true;
+      if (messageId === lastCopiedIdRef.current) return true;
+
+      const ok = await copyInvisible(text, messageId);
+      if (ok) {
+        lastCopiedIdRef.current = messageId;
+        lastReceivedTextRef.current = text;
+      }
+      return ok;
     },
-    [],
+    [copyInvisible],
+  );
+
+  const copyLatestFromOthers = useCallback(
+    async (list: ClipboardMessage[]) => {
+      const uid = currentUserIdRef.current;
+      if (!syncRef.current || !uid) return;
+      const latest = list.find((m) => m.user_id !== uid);
+      if (!latest) return;
+      await applyInvisibleCopy(latest.content, latest.id);
+    },
+    [applyInvisibleCopy],
   );
 
   const shareToRoom = useCallback(
@@ -87,16 +118,6 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
       }
     },
     [roomId],
-  );
-
-  const copyLatestFromOthers = useCallback(
-    async (list: ClipboardMessage[], quiet = false) => {
-      if (!syncRef.current || !currentUserId) return;
-      const latest = list.find((m) => m.user_id !== currentUserId);
-      if (!latest || latest.id === lastCopiedIdRef.current) return;
-      await copyToSystemClipboard(latest.content, latest.id, quiet);
-    },
-    [copyToSystemClipboard, currentUserId],
   );
 
   useEffect(() => {
@@ -131,7 +152,7 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
       }));
       setMessages(enriched);
       if (syncEnabled) {
-        await copyLatestFromOthers(enriched, true);
+        await copyLatestFromOthers(enriched);
       }
     };
 
@@ -149,6 +170,7 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
         },
         async (payload) => {
           const message = payload.new as ClipboardMessage;
+          const uid = currentUserIdRef.current;
 
           const { data: userRow } = await supabase
             .from("users")
@@ -163,21 +185,24 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
 
           setMessages((prev) => [enriched, ...prev]);
 
-          if (
-            syncRef.current &&
-            message.user_id !== currentUserId &&
-            message.id !== lastCopiedIdRef.current
-          ) {
-            const ok = await copyToSystemClipboard(
-              message.content,
-              message.id,
-              true,
-            );
-            if (ok) {
-              toast.success("Teammate snippet copied to your clipboard.", {
-                id: "auto-copy",
-              });
-            }
+          if (syncRef.current && message.user_id !== uid) {
+            await applyInvisibleCopy(message.content, message.id);
+          }
+        },
+      )
+      .on<{ id: string }>(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "clipboard_messages",
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          const removedId = payload.old.id;
+          setMessages((prev) => prev.filter((m) => m.id !== removedId));
+          if (lastCopiedIdRef.current === removedId) {
+            lastCopiedIdRef.current = null;
           }
         },
       )
@@ -186,15 +211,23 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [
-    roomId,
-    currentUserId,
-    syncEnabled,
-    copyLatestFromOthers,
-    copyToSystemClipboard,
-  ]);
+  }, [roomId, syncEnabled, copyLatestFromOthers, applyInvisibleCopy]);
 
-  // Watch system clipboard and auto-share when content changes (you → room → teammate)
+  // Backup: poll latest teammate snippet and invisible-copy (in case realtime fires before uid is ready)
+  useEffect(() => {
+    if (!syncEnabled) return;
+
+    const tick = () => {
+      const uid = currentUserIdRef.current;
+      if (!uid) return;
+      const latest = messagesRef.current.find((m) => m.user_id !== uid);
+      if (latest) void applyInvisibleCopy(latest.content, latest.id);
+    };
+
+    const id = window.setInterval(tick, RECEIVE_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [syncEnabled, applyInvisibleCopy]);
+
   useEffect(() => {
     if (!syncEnabled) return;
 
@@ -215,7 +248,7 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
   const handleEnableSync = () => {
     setSyncEnabled(true);
     setClipboardSyncEnabled(true);
-    void copyLatestFromOthers(messages, true);
+    void copyLatestFromOthers(messages);
   };
 
   const handleToggleSync = async () => {
@@ -229,7 +262,7 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
       }
       setSyncEnabled(true);
       setClipboardSyncEnabled(true);
-      await copyLatestFromOthers(messages, true);
+      await copyLatestFromOthers(messages);
       return;
     }
     setSyncEnabled(false);
@@ -260,6 +293,57 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
     }
   };
 
+  const handleManualCopy = async (text: string, messageId: string) => {
+    const ok = await applyInvisibleCopy(text, messageId);
+    if (ok) toast.success("Copied to clipboard.");
+    else toast.error("Clipboard blocked — click anywhere on this page, then try again.");
+  };
+
+  const handleDeleteMessage = async (messageId: string) => {
+    if (deletingId) return;
+    setDeletingId(messageId);
+    try {
+      const result = await deleteClipboardMessage(messageId);
+      if (!result.ok) {
+        toast.error(
+          result.message.includes("policy") || result.message.includes("403")
+            ? "Delete not allowed yet. Run supabase_migrate_delete_messages.sql in Supabase SQL Editor."
+            : result.message,
+        );
+        return;
+      }
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      if (lastCopiedIdRef.current === messageId) lastCopiedIdRef.current = null;
+      toast.success("Snippet deleted.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (clearingAll || messages.length === 0) return;
+    if (!window.confirm("Delete all snippets in this room? This cannot be undone.")) {
+      return;
+    }
+    setClearingAll(true);
+    try {
+      const result = await deleteAllClipboardMessages(roomId);
+      if (!result.ok) {
+        toast.error(
+          result.message.includes("policy") || result.message.includes("403")
+            ? "Delete not allowed yet. Run supabase_migrate_delete_messages.sql in Supabase SQL Editor."
+            : result.message,
+        );
+        return;
+      }
+      setMessages([]);
+      lastCopiedIdRef.current = null;
+      toast.success("All snippets cleared.");
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       {!syncEnabled && (
@@ -268,8 +352,9 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
 
       {syncEnabled && (
         <p className="rounded-lg border border-emerald-800/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
-          Clipboard sync is on. Copy anything on your machine (Ctrl+C) or paste in
-          the box below — teammates get it in their clipboard automatically.
+          Invisible copy is on — when a teammate shares, your system clipboard updates
+          silently. Paste anywhere with Ctrl+V. Keep this tab open; click the page once
+          if paste is empty after a share.
         </p>
       )}
 
@@ -281,31 +366,43 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
                 Clipboard stream
               </h2>
               <p className="text-xs text-slate-400">
-                Live snippets from everyone in the room.
+                Teammate shares appear here and copy to your clipboard automatically.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleToggleSync}
-              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                syncEnabled
-                  ? "border-brand-500 bg-brand-600/20 text-brand-100 shadow-inner shadow-brand-500/40"
-                  : "border-slate-700 bg-slate-900/80 text-slate-200 hover:border-slate-500"
-              }`}
-            >
-              <span
-                className={`inline-flex h-3 w-3 rounded-full transition ${
-                  syncEnabled ? "bg-brand-400" : "bg-slate-600"
+            <div className="flex flex-wrap items-center gap-2">
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearAll()}
+                  disabled={clearingAll}
+                  className="rounded-full border border-red-900/60 bg-red-950/40 px-3 py-1.5 text-xs font-medium text-red-200 transition hover:border-red-700 hover:bg-red-950/70 disabled:opacity-60"
+                >
+                  {clearingAll ? "Clearing…" : "Clear all"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleToggleSync}
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                  syncEnabled
+                    ? "border-brand-500 bg-brand-600/20 text-brand-100 shadow-inner shadow-brand-500/40"
+                    : "border-slate-700 bg-slate-900/80 text-slate-200 hover:border-slate-500"
                 }`}
-              />
-              Clipboard sync
-            </button>
+              >
+                <span
+                  className={`inline-flex h-3 w-3 rounded-full transition ${
+                    syncEnabled ? "bg-brand-400" : "bg-slate-600"
+                  }`}
+                />
+                Invisible copy
+              </button>
+            </div>
           </header>
           <div className="relative flex-1 overflow-hidden rounded-xl border border-slate-800/60 bg-slate-950/60">
             <div className="scrollbar-thin scrollbar-thumb-slate-700/80 scrollbar-track-slate-900/80 flex h-full flex-col gap-2 overflow-y-auto p-3">
               {messages.length === 0 && (
                 <p className="py-10 text-center text-xs text-slate-500">
-                  No snippets yet. Enable sync and copy or paste to share.
+                  No snippets yet. Enable invisible copy and share from the other side.
                 </p>
               )}
               {messages.map((m) => (
@@ -326,13 +423,24 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
                         ).toString()}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void copyToSystemClipboard(m.content)}
-                      className="rounded-full border border-slate-700 px-2 py-1 text-[0.65rem] font-semibold text-slate-200 opacity-0 transition group-hover:opacity-100 hover:border-brand-500 hover:bg-brand-600/20"
-                    >
-                      Copy
-                    </button>
+                    <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => void handleManualCopy(m.content, m.id)}
+                        className="rounded-full border border-slate-700 px-2 py-1 text-[0.65rem] font-semibold text-slate-200 hover:border-brand-500 hover:bg-brand-600/20"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(m.id)}
+                        disabled={deletingId === m.id}
+                        className="rounded-full border border-red-900/50 px-2 py-1 text-[0.65rem] font-semibold text-red-300 hover:border-red-600 hover:bg-red-950/50 disabled:opacity-60"
+                        title="Delete snippet"
+                      >
+                        {deletingId === m.id ? "…" : "Delete"}
+                      </button>
+                    </div>
                   </header>
                   <pre className="whitespace-pre-wrap break-words rounded-md bg-slate-950/70 p-2 text-[0.72rem] text-slate-100">
                     {m.content}
@@ -350,8 +458,7 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
                 Share from clipboard
               </h2>
               <p className="text-xs text-slate-400">
-                Paste here (Ctrl+V) or copy on your desktop — sync shares
-                automatically when enabled.
+                Copy on your desktop or paste here — the room syncs automatically.
               </p>
             </div>
             <button
@@ -371,7 +478,7 @@ export function ClipboardBoard({ roomId, currentUserId }: Props) {
           />
           <div className="mt-3 flex items-center justify-between gap-3">
             <p className="text-[0.7rem] text-slate-500">
-              Manual share only needed if sync is off.
+              Manual share only if sync is off.
             </p>
             <button
               type="button"

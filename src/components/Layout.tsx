@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { PropsWithChildren } from "react";
 import { Link } from "react-router-dom";
+import { Logo } from "./Logo";
 import { useSupabaseSession } from "../supabase/SupabaseProvider";
 
 export function Layout({ children }: PropsWithChildren) {
@@ -33,18 +34,8 @@ export function Layout({ children }: PropsWithChildren) {
           </div>
         )}
         <header className="mb-6 flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-2">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-lg font-bold shadow-lg shadow-brand-600/40">
-              C
-            </span>
-            <div className="flex flex-col leading-tight">
-              <span className="text-base font-semibold tracking-tight">
-                ClipSync
-              </span>
-              <span className="text-xs text-slate-400">
-                Secure realtime team clipboard
-              </span>
-            </div>
+          <Link to="/" className="transition opacity-95 hover:opacity-100">
+            <Logo size="md" />
           </Link>
         </header>
         <main className="flex-1">{children}</main>

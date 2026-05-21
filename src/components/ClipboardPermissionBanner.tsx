@@ -28,7 +28,7 @@ export function ClipboardPermissionBanner({ onEnabled }: Props) {
       setClipboardSyncEnabled(true);
       onEnabled();
       toast.success(
-        "Clipboard sync on — paste or copy on your machine to share; teammates’ snippets copy to you automatically.",
+        "Invisible copy on — teammate shares go straight to your clipboard (Ctrl+V anywhere).",
       );
     } finally {
       setEnabling(false);
@@ -38,10 +38,10 @@ export function ClipboardPermissionBanner({ onEnabled }: Props) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-700/50 bg-brand-950/40 px-4 py-3 text-sm">
       <div className="min-w-0 flex-1">
-        <p className="font-medium text-brand-100">Enable two-way clipboard sync</p>
+        <p className="font-medium text-brand-100">Enable invisible copy</p>
         <p className="mt-0.5 text-xs text-brand-200/80">
-          Both teammates must click this once per browser. Then: you copy or paste
-          → room updates → the other person&apos;s clipboard updates automatically.
+          Both teammates click once per browser. When someone shares, the other
+          person&apos;s clipboard updates silently — paste with Ctrl+V in any app.
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -58,7 +58,7 @@ export function ClipboardPermissionBanner({ onEnabled }: Props) {
           disabled={enabling}
           className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-slate-50 shadow-md shadow-brand-600/40 hover:bg-brand-500 disabled:opacity-60"
         >
-          {enabling ? "Enabling…" : "Enable clipboard sync"}
+          {enabling ? "Enabling…" : "Enable invisible copy"}
         </button>
       </div>
     </div>

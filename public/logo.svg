@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none" role="img" aria-label="ClipSync">
+  <rect width="40" height="40" rx="10" fill="#0f172a"/>
+  <rect x="10" y="9" width="20" height="24" rx="3" fill="#1e293b" stroke="#0ea5e9" stroke-width="1.75"/>
+  <path d="M15 9V6.75a5 5 0 0 1 10 0V9" stroke="#38bdf8" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M14 20h5M21 20h5" stroke="#64748b" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M7 18c2.5-3 5-3.75 8-3.75M33 22c-2.5 3-5 3.75-8 3.75" stroke="#0ea5e9" stroke-width="2" stroke-linecap="round"/>
+  <path d="M7 22c2.5 3 5 3.75 8 3.75M33 18c-2.5-3-5-3.75-8-3.75" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" opacity=".9"/>
+</svg>
